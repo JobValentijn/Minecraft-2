@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Mineflaft</title>
+<style>
+  html, body { margin:0; padding:0; overflow:hidden; height:100%; background:#000;
+    font-family: monospace; touch-action:none; -webkit-user-select:none; user-select:none; }
+  #hud { position:fixed; inset:0; pointer-events:none; color:#fff; z-index:5; }
+  #crosshair { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    font-size:22px; color:#fff; text-shadow:0 0 3px #000; }
+  #hearts { position:absolute; bottom:70px; left:20px; font-size:20px; text-shadow:0 0 3px #000; }
+  #hotbar { position:absolute; bottom:16px; left:50%; transform:translateX(-50%);
+    display:flex; gap:4px; background:rgba(0,0,0,0.4); padding:5px; border-radius:8px;
+    pointer-events:auto; }
+  .slot { width:44px; height:44px; background:rgba(255,255,255,0.12);
+    border:2px solid rgba(255,255,255,0.3); border-radius:6px;
+    display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; }
+  .slot.active { border-color:#ffd54a; background:rgba(255,213,74,0.25); }
+  #info { position:absolute; top:10px; left:10px; font-size:12px; text-shadow:0 0 3px #000; }
+
+  /* Touch controls */
+  #touch { position:fixed; inset:0; pointer-events:none; z-index:6; display:none; }
+  #touch.on { display:block; }
+  #joyBase { position:absolute; bottom:110px; left:30px; width:130px; height:130px;
+    border-radius:50%; background:rgba(255,255,255,0.12);
+    border:2px solid rgba(255,255,255,0.3); pointer-events:auto; touch-action:none; }
+  #joyKnob { position:absolute; left:35px; top:35px; width:60px; height:60px;
+    border-radius:50%; background:rgba(255,255,255,0.45);
+    border:2px solid rgba(255,255,255,0.7); pointer-events:none; }
+  .btn { position:absolute; border-radius:50%; background:rgba(255,255,255,0.18);
+    border:2px solid rgba(255,255,255,0.4); color:#fff; font-size:12px;
+    display:flex; align-items:center; justify-content:center;
+    pointer-events:auto; touch-action:none; }
+  #btnJump { right:30px; bottom:170px; width:80px; height:80px; }
+  #btnMine { right:30px; bottom:70px; width:90px; height:90px; font-size:13px; background:rgba(255,80,80,0.28); }
+  #btnRun  { right:130px; bottom:70px; width:60px; height:60px; font-size:11px; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="crosshair">+</div>
+  <div id="info"></div>
+  <div id="hearts"></div>
+  <div id="hotbar"></div>
+</div>
+
+<div id="touch">
+  <div id="joyBase"><div id="joyKnob"></div></div>
+  <div id="btnJump" class="btn">SPRING</div>
+  <div id="btnMine" class="btn">HAK</div>
+  <div id="btnRun"  class="btn">REN</div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- BASIS ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 120, 260);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.domElement.style.touchAction = 'none';
+document.body.appendChild(renderer.domElement);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+sun.position.set(60, 120, 40);
+scene.add(sun);
+
+// ---------- WERELD ----------
+const CHUNK = 32;
+const VIEW = 2;
+const SEA_LEVEL = 0;
+const LAVA_LEVEL = -18;
+
+const BLOCKS = {
+  grass:   { color:0x4caf50, hard:0.6,  name:'Gras' },
+  dirt:    { color:0x8d6e63, hard:0.5,  name:'Aarde' },
+  stone:   { color:0x808080, hard:1.5,  name:'Steen' },
+  sand:    { color:0xe6d3a3, hard:0.5,  name:'Zand' },
+  wood:    { color:0x6d4c41, hard:1.0,  name:'Hout' },
+  leaf:    { color:0x2e7d32, hard:0.4,  name:'Blad' },
+  water:   { color:0x2196f3, hard:999,  name:'Water' },
+  lava:    { color:0xff5722, hard:999,  name:'Lava' },
+  ore_gold:{ color:0xffc107, hard:2.5,  name:'Gouderts' },
+  ore_iron:{ color:0xbcaaa4, hard:2.0,  name:'IJzerts' },
+  copper:  { color:0xb87333, hard:1.8,  name:'Koper' },
+};
+
+function hash(x, z) { let h = Math.sin(x*127.1 + z*311.7) * 43758.5453; return h - Math.floor(h); }
+function noise2(x, z) {
+  const xi = Math.floor(x), zi = Math.floor(z);
+  const xf = x - xi, zf = z - zi;
+  const a = hash(xi, zi), b = hash(xi+1, zi);
+  const c = hash(xi, zi+1), d = hash(xi+1, zi+1);
+  const u = xf*xf*(3-2*xf), v = zf*zf*(3-2*zf);
+  return a*(1-u)*(1-v) + b*u*(1-v) + c*(1-u)*v + d*u*v;
+}
+function fbm(x, z) {
+  let s=0, amp=0.5, freq=0.02;
+  for (let i=0;i<4;i++){ s += noise2(x*freq, z*freq)*amp; amp*=0.5; freq*=2; }
+  return s;
+}
+function worldHeightAt(wx, wz) { return Math.floor((fbm(wx, wz) - 0.45) * 60); }
+
+function blockTypeAt(wx, wy, wz, surfaceH) {
+  if (wy > surfaceH) {
+    if (wy <= SEA_LEVEL && wy > LAVA_LEVEL) return 'water';
+    return null;
+  }
+  const caveNoise = noise2(wx*0.08 + wy*0.13, wz*0.08 - wy*0.11);
+  if (wy < surfaceH - 3 && wy > LAVA_LEVEL + 4 && caveNoise > 0.72) return null;
+  if (wy <= LAVA_LEVEL) return 'lava';
+  if (wy === surfaceH) return (surfaceH < SEA_LEVEL + 1) ? 'sand' : 'grass';
+  if (wy > surfaceH - 4) return 'dirt';
+  const r = hash(wx*7.3 + wy*13.1, wz*11.7 - wy*5.3);
+  if (r > 0.985) return 'ore_gold';
+  if (r > 0.97)  return 'ore_iron';
+  if (r > 0.955) return 'copper';
+  return 'stone';
+}
+
+const geoBox = new THREE.BoxGeometry(1,1,1);
+function makeBlockMesh(type) {
+  const b = BLOCKS[type];
+  const mat = new THREE.MeshLambertMaterial({ color: b.color });
+  const mesh = new THREE.Mesh(geoBox, mat);
+  return mesh;
+}
+
+const chunks = new Map();
+
+function buildChunk(cx, cz) {
+  const key = cx + ',' + cz;
+  if (chunks.has(key)) return;
+  const group = new THREE.Group();
+  const blocks = new Map();
+  const baseX = cx * CHUNK, baseZ = cz * CHUNK;
+  for (let x = 0; x < CHUNK; x++) {
+    for (let z = 0; z < CHUNK; z++) {
+      const wx = baseX + x, wz = baseZ + z;
+      const h = worldHeightAt(wx, wz);
+      const top = Math.max(h, SEA_LEVEL);
+      for (let wy = top; wy >= h - 6; wy--) {
+        const t = blockTypeAt(wx, wy, wz, h);
+        if (!t) continue;
+        const mesh = makeBlockMesh(t);
+        mesh.position.set(wx+0.5, wy+0.5, wz+0.5);
+        group.add(mesh);
+        blocks.set(`${wx},${wy},${wz}`, { mesh, type: t });
+      }
+      if (h < SEA_LEVEL) {
+        for (let wy = h+1; wy <= SEA_LEVEL; wy++) {
+          const mesh = makeBlockMesh('water');
+          mesh.material.transparent = true;
+          mesh.material.opacity = 0.6;
+          mesh.position.set(wx+0.5, wy+0.5, wz+0.5);
+          group.add(mesh);
+          blocks.set(`${wx},${wy},${wz}`, { mesh, type: 'water' });
+        }
+      }
+    }
+  }
+  scene.add(group);
+  chunks.set(key, { group, blocks });
+}
+
+function updateChunks(px, pz) {
+  const ccx = Math.floor(px / CHUNK), ccz = Math.floor(pz / CHUNK);
+  for (let dx = -VIEW; dx <= VIEW; dx++)
+    for (let dz = -VIEW; dz <= VIEW; dz++)
+      buildChunk(ccx + dx, ccz + dz);
+  for (const [key, c] of chunks) {
+    const [cx, cz] = key.split(',').map(Number);
+    if (Math.abs(cx - ccx) > VIEW+1 || Math.abs(cz - ccz) > VIEW+1) {
+      scene.remove(c.group);
+      chunks.delete(key);
+    }
+  }
+}
+
+// ---------- SPELER ----------
+const player = {
+  pos: new THREE.Vector3(0, 0, 0),
+  vel: new THREE.Vector3(),
+  onGround: false,
+  health: 10,
+  height: 1.7,
+  radius: 0.3,
+};
+player.pos.y = worldHeightAt(0,0) + 3;
+
+// ---------- INPUT ----------
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; });
+addEventListener('keyup',   e => { keys[e.code] = false; });
+
+let yaw = 0, pitch = 0;
+
+// Desktop: pointer lock
+const canvas = renderer.domElement;
+canvas.addEventListener('click', () => {
+  if (!isTouchDevice && document.pointerLockElement !== canvas)
+    canvas.requestPointerLock();
+});
+document.addEventListener('mousemove', e => {
+  if (document.pointerLockElement !== canvas) return;
+  yaw   -= e.movementX * 0.0025;
+  pitch -= e.movementY * 0.0025;
+  pitch = Math.max(-Math.PI/2+0.01, Math.min(Math.PI/2-0.01, pitch));
+});
+
+// Touch-detectie
+const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+const touchUI = document.getElementById('touch');
+if (isTouchDevice) touchUI.classList.add('on');
+
+// Touch-look (rechterhelft van scherm)
+let lookTouchId = null, lookLastX = 0, lookLastY = 0;
+canvas.addEventListener('touchstart', e => {
+  for (const t of e.changedTouches) {
+    if (t.clientX > innerWidth * 0.4 && lookTouchId === null) {
+      lookTouchId = t.identifier;
+      lookLastX = t.clientX; lookLastY = t.clientY;
+      break;
+    }
+  }
+}, { passive:true });
+
+canvas.addEventListener('touchmove', e => {
+  for (const t of e.changedTouches) {
+    if (t.identifier === lookTouchId) {
+      const dx = t.clientX - lookLastX;
+      const dy = t.clientY - lookLastY;
+      yaw   -= dx * 0.005;
+      pitch -= dy * 0.005;
+      pitch = Math.max(-Math.PI/2+0.01, Math.min(Math.PI/2-0.01, pitch));
+      lookLastX = t.clientX; lookLastY = t.clientY;
+    }
+  }
+}, { passive:true });
+
+canvas.addEventListener('touchend', e => {
+  for (const t of e.changedTouches)
+    if (t.identifier === lookTouchId) lookTouchId = null;
+}, { passive:true });
+
+// Virtuele joystick (linksonder)
+const joyBase = document.getElementById('joyBase');
+const joyKnob = document.getElementById('joyKnob');
+let joyTouchId = null;
+let joyVec = { x:0, y:0 }; // -1..1
+
+joyBase.addEventListener('touchstart', e => {
+  const t = e.changedTouches[0];
+  joyTouchId = t.identifier;
+  updateJoy(t.clientX, t.clientY);
+  e.preventDefault();
+}, { passive:false });
+
+joyBase.addEventListener('touchmove', e => {
+  for (const t of e.changedTouches)
+    if (t.identifier === joyTouchId) { updateJoy(t.clientX, t.clientY); break; }
+  e.preventDefault();
+}, { passive:false });
+
+joyBase.addEventListener('touchend', e => {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joyTouchId) {
+      joyTouchId = null;
+      joyVec = { x:0, y:0 };
+      joyKnob.style.left = '35px';
+      joyKnob.style.top  = '35px';
+    }
+  }
+}, { passive:true });
+
+function updateJoy(cx, cy) {
+  const r = joyBase.getBoundingClientRect();
+  const dx = cx - (r.left + r.width/2);
+  const dy = cy - (r.top  + r.height/2);
+  const maxR = r.width/2 - 10;
+  const len = Math.min(maxR, Math.hypot(dx, dy));
+  const ang = Math.atan2(dy, dx);
+  const kx = Math.cos(ang) * len, ky = Math.sin(ang) * len;
+  joyKnob.style.left = (r.width/2 - 30 + kx) + 'px';
+  joyKnob.style.top  = (r.height/2 - 30 + ky) + 'px';
+  joyVec.x = kx / maxR;
+  joyVec.y = ky / maxR;
+}
+
+// Knoppen
+const btnJump = document.getElementById('btnJump');
+const btnMine = document.getElementById('btnMine');
+const btnRun  = document.getElementById('btnRun');
+let jumpHeld = false, runHeld = false;
+
+btnJump.addEventListener('touchstart', e => { jumpHeld = true; e.preventDefault(); }, { passive:false });
+btnJump.addEventListener('touchend',   e => { jumpHeld = false; }, { passive:true });
+
+btnRun.addEventListener('touchstart', e => { runHeld = true; e.preventDefault(); }, { passive:false });
+btnRun.addEventListener('touchend',   e => { runHeld = false; }, { passive:true });
+
+btnMine.addEventListener('touchstart', e => {
+  if (!mining) startMining();
+  e.preventDefault();
+}, { passive:false });
+btnMine.addEventListener('touchend', e => {
+  // laat mining gewoon doorgaan tot voltooid
+}, { passive:true });
+
+// Desktop-hakken
+canvas.addEventListener('mousedown', e => {
+  if (e.button === 0 && document.pointerLockElement === canvas) {
+    if (!mining) startMining();
+  }
+});
+canvas.addEventListener('mouseup', e => { if (e.button === 0) mining = null; });
+
+// ---------- INVENTORY ----------
+const inventory = [
+  { type:'grass', count:0 }, { type:'dirt', count:0 }, { type:'stone', count:0 },
+  { type:'wood', count:0 }, { type:'sand', count:0 }, { type:'ore_gold', count:0 },
+  { type:'ore_iron', count:0 }, { type:'copper', count:0 }, { type:'leaf', count:0 },
+];
+let activeSlot = 0;
+const hotbarEl = document.getElementById('hotbar');
+function renderHotbar() {
+  hotbarEl.innerHTML = '';
+  inventory.forEach((it, i) => {
+    const s = document.createElement('div');
+    s.className = 'slot' + (i === activeSlot ? ' active' : '');
+    s.style.background = it.count > 0
+      ? '#' + BLOCKS[it.type].color.toString(16).padStart(6,'0')
+      : 'rgba(255,255,255,0.12)';
+    s.textContent = it.count > 0 ? it.count : '';
+    s.addEventListener('touchstart', ev => {
+      activeSlot = i; renderHotbar(); ev.preventDefault();
+    }, { passive:false });
+    s.addEventListener('click', () => { activeSlot = i; renderHotbar(); });
+    hotbarEl.appendChild(s);
+  });
+}
+renderHotbar();
+
+addEventListener('keydown', e => {
+  if (e.code.startsWith('Digit')) {
+    const n = parseInt(e.code.slice(5));
+    if (n >= 1 && n <= 9) { activeSlot = n-1; renderHotbar(); }
+  }
+});
+
+// ---------- HAKKEN ----------
+const raycaster = new THREE.Raycaster();
+raycaster.far = 6;
+let mining = null;
+
+function startMining() {
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  raycaster.set(camera.position, dir);
+  const targets = [];
+  for (const c of chunks.values()) targets.push(...c.group.children);
+  const hits = raycaster.intersectObjects(targets, false);
+  if (hits.length === 0) return;
+  const mesh = hits[0].object;
+  let found = null, foundChunkKey = null, foundKey = null;
+  for (const [ck, c] of chunks) {
+    for (const [bk, b] of c.blocks) {
+      if (b.mesh === mesh) { found = b; foundChunkKey = ck; foundKey = bk; break; }
+    }
+    if (found) break;
+  }
+  if (!found) return;
+  const hardness = BLOCKS[found.type].hard;
+  if (hardness >= 999) return;
+  mining = { key: foundKey, startTime: performance.now()/1000,
+             needed: hardness, chunkKey: foundChunkKey, type: found.type };
+}
+
+function completeMining() {
+  const chunk = chunks.get(mining.chunkKey);
+  if (!chunk) { mining = null; return; }
+  const b = chunk.blocks.get(mining.key);
+  if (!b) { mining = null; return; }
+  chunk.group.remove(b.mesh);
+  chunk.blocks.delete(mining.key);
+  const slot = inventory.find(s => s.type === mining.type);
+  if (slot) slot.count++;
+  renderHotbar();
+  mining = null;
+}
+
+// ---------- BEWEGING ----------
+function collide(pos) {
+  for (let y = Math.floor(pos.y); y <= Math.floor(pos.y + player.height); y++) {
+    for (const [dx, dz] of [[0,0],[player.radius,0],[-player.radius,0],[0,player.radius],[0,-player.radius]]) {
+      const bx = Math.floor(pos.x + dx), bz = Math.floor(pos.z + dz);
+      const ck = Math.floor(bx / CHUNK) + ',' + Math.floor(bz / CHUNK);
+      const c = chunks.get(ck);
+      if (!c) continue;
+      const b = c.blocks.get(`${bx},${y},${bz}`);
+      if (b && b.type !== 'water' && b.type !== 'lava') return true;
+    }
+  }
+  return false;
+}
+
+function inFluid(pos, fluid) {
+  const bx = Math.floor(pos.x), by = Math.floor(pos.y + 0.5), bz = Math.floor(pos.z);
+  const ck = Math.floor(bx / CHUNK) + ',' + Math.floor(bz / CHUNK);
+  const c = chunks.get(ck);
+  if (!c) return false;
+  const b = c.blocks.get(`${bx},${by},${bz}`);
+  return b && b.type === fluid;
+}
+
+let lastDamage = 0;
+function updatePlayer(dt) {
+  const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const right   = new THREE.Vector3( Math.cos(yaw), 0, -Math.sin(yaw));
+  const move = new THREE.Vector3();
+
+  if (keys['KeyW']) move.add(forward);
+  if (keys['KeyS']) move.sub(forward);
+  if (keys['KeyA']) move.sub(right);
+  if (keys['KeyD']) move.add(right);
+
+  // touch joystick
+  if (joyTouchId !== null) {
+    move.add(forward.clone().multiplyScalar(-joyVec.y));
+    move.add(right.clone().multiplyScalar(joyVec.x));
+  }
+
+  if (move.lengthSq() > 0) move.normalize();
+  const running = keys['ShiftLeft'] || runHeld;
+  const speed = running ? 6.5 : 4.2;
+  player.vel.x = move.x * speed;
+  player.vel.z = move.z * speed;
+
+  player.vel.y -= 22 * dt;
+  const wantJump = keys['Space'] || jumpHeld;
+  if (wantJump && player.onGround) { player.vel.y = 8.0; player.onGround = false; }
+
+  const nextX = player.pos.clone(); nextX.x += player.vel.x * dt;
+  if (!collide(nextX)) player.pos.x = nextX.x;
+  const nextZ = player.pos.clone(); nextZ.z += player.vel.z * dt;
+  if (!collide(nextZ)) player.pos.z = nextZ.z;
+  const nextY = player.pos.clone(); nextY.y += player.vel.y * dt;
+  if (!collide(nextY)) { player.pos.y = nextY.y; player.onGround = false; }
+  else {
+    if (player.vel.y < 0) player.onGround = true;
+    player.vel.y = 0;
+  }
+
+  if (inFluid(player.pos, 'water')) player.vel.y = Math.max(player.vel.y, -1.5);
+  if (inFluid(player.pos, 'lava')) {
+    if (performance.now()/1000 - lastDamage > 0.8) {
+      player.health -= 1; lastDamage = performance.now()/1000;
+    }
+  }
+  if (player.onGround && player.vel.y < -12) {
+    const dmg = Math.floor((-player.vel.y - 12) / 3) + 1;
+    player.health -= dmg;
+  }
+  if (player.pos.y < -60) player.health = 0;
+
+  if (player.health <= 0) {
+    player.health = 10;
+    player.pos.set(0, worldHeightAt(0,0) + 3, 0);
+    player.vel.set(0,0,0);
+  }
+}
+
+// ---------- HUD ----------
+const heartsEl = document.getElementById('hearts');
+const infoEl   = document.getElementById('info');
+function renderHearts() {
+  heartsEl.textContent = '❤'.repeat(Math.max(0, player.health)) +
+                         '♡'.repeat(Math.max(0, 10 - player.health));
+}
+
+// ---------- LOOP ----------
+let last = performance.now()/1000;
+function loop() {
+  const now = performance.now()/1000;
+  const dt = Math.min(0.05, now - last);
+  last = now;
+
+  updatePlayer(dt);
+  updateChunks(player.pos.x, player.pos.z);
+
+  camera.position.set(player.pos.x, player.pos.y + 1.6, player.pos.z);
+  const dir = new THREE.Vector3(
+    -Math.sin(yaw) * Math.cos(pitch),
+     Math.sin(pitch),
+    -Math.cos(yaw) * Math.cos(pitch)
+  );
+  camera.lookAt(camera.position.clone().add(dir));
+
+  if (mining) {
+    const elapsed = now - mining.startTime;
+    infoEl.textContent = `Hakken: ${BLOCKS[mining.type].name} ${Math.min(100, Math.floor(elapsed/mining.needed*100))}%`;
+    if (elapsed >= mining.needed) completeMining();
+  } else {
+    infoEl.textContent = `Pos: ${player.pos.x.toFixed(0)}, ${player.pos.y.toFixed(0)}, ${player.pos.z.toFixed(0)}` +
+      (isTouchDevice ? ' — sleep rechts om te kijken' : '');
+  }
+
+  renderHearts();
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+
+updateChunks(0, 0);
+loop();
+</script>
+</body>
+</html>
